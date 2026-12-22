@@ -3,9 +3,9 @@ main = "worker.js"
 compatibility_date = "2024-11-01"
 
 # 実行位置を東京に固定（TikTokの地域判定対策）
-# region ヒントは mode = "smart" と併用しないと無視される
+# wrangler 4.177+ では mode は "targeted"
 [placement]
-mode = "smart"
+mode = "targeted"
 region = "aws:ap-northeast-1"
 
 [vars]
