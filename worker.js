@@ -1,15 +1,15 @@
 // TikTok reverse proxy — single-file Cloudflare Worker.
 //
-// The Worker origin itself serves www.tiktok.com (primary host). Other allowed
-// hosts (tiktokv.com, *.tiktokcdn.com, ttwstatic.com, ...) are served under
-// /__proxy/<host>/... and URLs in HTML/CSS/m3u8 plus runtime
+// The Worker origin itself serves the HOME host (default www.tiktok.com).
+// Other allowed hosts (tiktokv.com, *.tiktokcdn.com, ttwstatic.com, ...) are
+// served under /__proxy/<host>/... and URLs in HTML/CSS/m3u8 plus runtime
 // fetch/XHR/WebSocket/Worker calls are rewritten to stay on this origin, so the
 // browser never talks to TikTok hosts directly.
 //
-// Region: TikTok geolocates by egress IP. TARGET_REGION additionally rewrites
-// the bootstrap region/language inside the rehydration JSON so the SPA builds
-// its API calls for that region. Rewriting happens in HTML only (never on
-// already-signed URLs) so msToken / X-Bogus signatures stay valid.
+// Region: execution is pinned to Tokyo via [placement] in wrangler.toml, and
+// TARGET_REGION rewrites the bootstrap region/language inside the rehydration
+// JSON so the SPA builds its API calls for that region. Rewriting happens in
+// HTML only (never on already-signed URLs) so msToken / X-Bogus stay valid.
 //
 // Deploy: wrangler deploy, then open https://<worker>.workers.dev/
 
@@ -17,8 +17,7 @@ const PROXY_PREFIX = '/__proxy';
 const CLIENT_SHIM_PATH = '/__tproxy_client.js';
 const HEALTH_PATH = '/__health';
 const WORKER_QUERY_PARAM = '__tproxy_worker';
-const PRIMARY_HOST = 'www.tiktok.com';
-const PRIMARY_HOSTS = new Set(['www.tiktok.com']);
+const DEFAULT_PRIMARY_HOST = 'www.tiktok.com';
 const DEFAULT_ALLOWED_DOMAINS = [
   'tiktok.com',
   'tiktokv.com',
@@ -37,6 +36,11 @@ const DEFAULT_ALLOWED_DOMAINS = [
 
 const DEFAULT_REGION = 'JP';
 const DEFAULT_ACCEPT_LANGUAGE = 'ja-JP,ja;q=0.9,en-US;q=0.7,en;q=0.5';
+
+// Resolved per request from HOME / TIKTOK_HOME. All requests in an isolate share
+// the same env, so a module-level value is safe here.
+let PRIMARY_HOST = DEFAULT_PRIMARY_HOST;
+let PRIMARY_HOSTS = new Set([DEFAULT_PRIMARY_HOST]);
 
 function normalizeRegion(value) {
   const clean = String(value || '')
@@ -64,6 +68,21 @@ const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 function normalizeHostname(host) {
   if (!host || typeof host !== 'string') return '';
   return host.trim().toLowerCase().replace(/\.$/, '');
+}
+
+function setPrimaryHostFromHome(home) {
+  PRIMARY_HOST = DEFAULT_PRIMARY_HOST;
+  PRIMARY_HOSTS = new Set([DEFAULT_PRIMARY_HOST]);
+  if (!home) return;
+  let host;
+  try {
+    host = normalizeHostname(new URL(String(home)).hostname);
+  } catch {
+    return;
+  }
+  if (!host || !HOSTNAME_RE.test(host)) return;
+  PRIMARY_HOST = host;
+  PRIMARY_HOSTS = new Set([host]);
 }
 
 function isAllowedHost(hostname, allowedDomains = DEFAULT_ALLOWED_DOMAINS) {
@@ -1003,25 +1022,31 @@ export default {
     const url = new URL(request.url);
     const proxyOrigin = url.origin;
     const isHttps = url.protocol === 'https:';
+
+    setPrimaryHostFromHome((env && (env.HOME || env.TIKTOK_HOME)) || '');
+
     const extraDomains = String((env && env.EXTRA_ALLOWED_DOMAINS) || '')
       .split(',')
       .map((s) => s.trim().toLowerCase().replace(/^\.+|\.+$/g, ''))
       .filter(Boolean);
-    const allowedDomains = [...new Set([...DEFAULT_ALLOWED_DOMAINS, ...extraDomains])];
+    const allowedDomains = [
+      ...new Set([...DEFAULT_ALLOWED_DOMAINS, ...extraDomains, PRIMARY_HOST]),
+    ];
 
     const region = normalizeRegion(env && env.TARGET_REGION);
     const lang = langFromAcceptLanguage((env && env.ACCEPT_LANGUAGE) || DEFAULT_ACCEPT_LANGUAGE);
-    const acceptLanguage = String(
-      (env && env.ACCEPT_LANGUAGE) || DEFAULT_ACCEPT_LANGUAGE
-    );
+    const acceptLanguage = String((env && env.ACCEPT_LANGUAGE) || DEFAULT_ACCEPT_LANGUAGE);
 
     if (url.pathname === HEALTH_PATH) {
-      return new Response(JSON.stringify({ status: 'ok', region, lang }), {
-        headers: {
-          'content-type': 'application/json; charset=utf-8',
-          'cache-control': 'no-store',
-        },
-      });
+      return new Response(
+        JSON.stringify({ status: 'ok', host: PRIMARY_HOST, region, lang }),
+        {
+          headers: {
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': 'no-store',
+          },
+        }
+      );
     }
     if (url.pathname === '/robots.txt') {
       return new Response('User-agent: *\nDisallow: /\n', {
