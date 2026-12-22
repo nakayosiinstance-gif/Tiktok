@@ -3,7 +3,9 @@ main = "worker.js"
 compatibility_date = "2024-11-01"
 
 # 実行位置を東京に固定（TikTokの地域判定対策）
+# region ヒントは mode = "smart" と併用しないと無視される
 [placement]
+mode = "smart"
 region = "aws:ap-northeast-1"
 
 [vars]
@@ -14,6 +16,11 @@ HOME = "https://www.tiktok.com/"
 # 表示地域・言語（ブートストラップJSONを書き換える）
 TARGET_REGION = "JP"
 ACCEPT_LANGUAGE = "ja-JP,ja;q=0.9,en-US;q=0.7,en;q=0.5"
+
+# フィードAPIのレスポンスを地域で絞る
+FEED_REGION_FILTER = "true"
+# 1バッチ全滅時に残す件数（スクロール停止防止）
+FEED_FALLBACK_KEEP = "2"
 
 # 認証系などで不足ホストが出たらカンマ区切りで追加
 # EXTRA_ALLOWED_DOMAINS = ""
