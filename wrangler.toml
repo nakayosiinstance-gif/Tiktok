@@ -1,11 +1,22 @@
-name = "px"
-main = "worker.js"
-compatibility_date = "2024-11-01"
+name = "tiktok-proxy"
+main = "tiktok-proxy-worker.js"
+compatibility_date = "2024-09-23"
+compatibility_flags = ["nodejs_compat"]
 
-# 実行位置を東京に固定
-[placement]
-region = "aws:ap-northeast-1"
+workers_dev = true
 
-# 必要なら中継を許可するドメインを追加できる（カンマ区切り）
-# [vars]
-# EXTRA_ALLOWED_DOMAINS = "example.com"
+[vars]
+# 表示地域・言語。ここを JP / ja 系にしておくとフィードとUIが日本語寄りになる
+TARGET_REGION = "JP"
+ACCEPT_LANGUAGE = "ja-JP,ja;q=0.9,en-US;q=0.7,en;q=0.5"
+
+# 認証系などで不足ホストが出たらカンマ区切りで追加
+# EXTRA_ALLOWED_DOMAINS = ""
+
+[observability]
+enabled = true
+
+# 既定ではユーザーに近い colo で実行＝日本ユーザーなら日本IPから出る。
+# 逆に origin 近くへ寄せたい場合のみ有効化（地域がUS寄りになりやすい）
+# [placement]
+# mode = "smart"
