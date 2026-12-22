@@ -6,10 +6,11 @@
 // fetch/XHR/WebSocket/Worker calls are rewritten to stay on this origin, so the
 // browser never talks to TikTok hosts directly.
 //
-// Region: execution is pinned to Tokyo via [placement] in wrangler.toml, and
-// TARGET_REGION rewrites the bootstrap region/language inside the rehydration
-// JSON so the SPA builds its API calls for that region. Rewriting happens in
-// HTML only (never on already-signed URLs) so msToken / X-Bogus stay valid.
+// Region: execution is pinned to Tokyo via [placement] (mode = "smart" + region
+// hint), TARGET_REGION rewrites the bootstrap region/language inside the
+// rehydration JSON so the SPA builds its API calls for that region, and feed
+// API responses are additionally filtered by item region. HTML-only rewriting
+// keeps msToken / X-Bogus signatures valid.
 //
 // Deploy: wrangler deploy, then open https://<worker>.workers.dev/
 
@@ -324,6 +325,67 @@ function rewriteHtml(
   }
 
   return out;
+}
+
+// ---- Feed region filtering ----
+// Matches the paged feed endpoints that return { itemList: [{ itemStruct }] }.
+const FEED_PATH_RE =
+  /^\/api\/(?:recommend|post|related|follow|share)\/item_list\/?$/i;
+
+function pickItemStruct(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  if (entry.itemStruct && typeof entry.itemStruct === 'object') return entry.itemStruct;
+  return entry;
+}
+
+function itemRegion(struct) {
+  if (!struct || typeof struct !== 'object') return '';
+  const candidates = [
+    struct.locationCreated,
+    struct.contentLocation,
+    struct.region,
+    struct.author && struct.author.region,
+    struct.poi && struct.poi.region,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.length >= 2) {
+      return candidate.slice(0, 2).toUpperCase();
+    }
+  }
+  return '';
+}
+
+function filterFeedPayload(text, region, fallbackKeep) {
+  if (!region) return text;
+
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return text;
+  }
+  if (!data || typeof data !== 'object') return text;
+
+  const listKey = Array.isArray(data.itemList)
+    ? 'itemList'
+    : Array.isArray(data.items)
+      ? 'items'
+      : null;
+  if (!listKey || data[listKey].length === 0) return text;
+
+  const original = data[listKey];
+  const kept = original.filter((entry) => itemRegion(pickItemStruct(entry)) === region);
+
+  // Never hand back an empty batch: keep a couple of items so the pager advances.
+  if (kept.length === 0) {
+    data[listKey] = original.slice(0, Math.max(1, fallbackKeep));
+    data.__tproxyFiltered = 'fallback';
+  } else {
+    data[listKey] = kept;
+    data.__tproxyFiltered = `${kept.length}/${original.length}`;
+  }
+
+  return JSON.stringify(data);
 }
 
 const CSS_URL_RE = /url\(\s*(['"]?)([^)'"\s]+)\1\s*\)/gi;
@@ -905,6 +967,7 @@ function detectRewriteKind(contentType, targetPath, isWorker) {
   ) {
     return 'worker-js';
   }
+  if (ct.includes('json') && FEED_PATH_RE.test(pathLower)) return 'json-feed';
   return null;
 }
 
@@ -1036,10 +1099,21 @@ export default {
     const region = normalizeRegion(env && env.TARGET_REGION);
     const lang = langFromAcceptLanguage((env && env.ACCEPT_LANGUAGE) || DEFAULT_ACCEPT_LANGUAGE);
     const acceptLanguage = String((env && env.ACCEPT_LANGUAGE) || DEFAULT_ACCEPT_LANGUAGE);
+    const feedFilterEnabled = String((env && env.FEED_REGION_FILTER) ?? 'true') !== 'false';
+    const fallbackKeep = Number.parseInt(String((env && env.FEED_FALLBACK_KEEP) ?? '2'), 10) || 2;
 
     if (url.pathname === HEALTH_PATH) {
+      const cf = request.cf || {};
       return new Response(
-        JSON.stringify({ status: 'ok', host: PRIMARY_HOST, region, lang }),
+        JSON.stringify({
+          status: 'ok',
+          host: PRIMARY_HOST,
+          region,
+          lang,
+          feedFilter: feedFilterEnabled,
+          colo: cf.colo || null,
+          clientCountry: cf.country || null,
+        }),
         {
           headers: {
             'content-type': 'application/json; charset=utf-8',
@@ -1151,6 +1225,10 @@ export default {
       rewritten = rewriteCss(text, { proxyOrigin, targetHost: target.host, allowedDomains });
     } else if (rewriteKind === 'm3u8') {
       rewritten = rewriteM3u8(text, { proxyOrigin, targetHost: target.host, allowedDomains });
+    } else if (rewriteKind === 'json-feed') {
+      rewritten = feedFilterEnabled
+        ? filterFeedPayload(text, region, fallbackKeep)
+        : text;
     } else if (rewriteKind === 'worker-js') {
       rewritten = buildWorkerShimPrefix(allowedDomains) + text;
     } else {
